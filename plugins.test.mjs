@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtemp, writeFile, rm, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadPlugin } from "./run.mjs";
+import { signPlugin, verifyPlugin } from "./signature.mjs";
+
+const pluginPath = (suffix) => fileURLToPath(new URL("../cuytv-plugin-" + suffix + "/", import.meta.url));
+const audio = {
+    id: "audio-demo", title: "Concierto", genres: ["Música"], kind: "audio",
+    videoUrl: "https://archive.org/download/demo/audio.mp3", license: "CC0-1.0", credit: "Autor de prueba"
+};
+const film = {
+    ...audio, id: "cine-demo", title: "Cortometraje", kind: "movie",
+    videoUrl: "https://archive.org/download/demo/cine.mp4"
+};
+
+test("audio y video filtran formato, licencia y consulta", async () => {
+    const catalog = { items: [audio, film, { ...film, title: "Sin derechos", license: "unknown" }] };
+    const archive = await loadPlugin(pluginPath("archive"));
+    const sounds = await loadPlugin(pluginPath("archive-audio"));
+    assert.deepEqual(archive.call("catalog.search", { query: "corto" }, catalog).map(x => x.id), [film.id]);
+    assert.deepEqual(sounds.call("catalog.search", { query: "música" }, catalog).map(x => x.id), [audio.id]);
+    assert.deepEqual(archive.call("catalog.search", { query: "Sin derechos" }, catalog), []);
+    assert.throws(() => archive.call("desconocida"), /Puerta desconocida/);
+});
+
+test("el plugin de servidor propio recibe un catálogo con HTTPS", async () => {
+    const server = await loadPlugin(pluginPath("own-server"));
+    const insecure = { ...film, id: "inseguro", videoUrl: "http://media.example/film.mp4" };
+    const rows = server.call("home.getRows", {}, { items: [film, insecure] });
+    assert.deepEqual(rows[0].items.map(x => x.id), [film.id]);
+});
+
+test("el resolver acepta HLS autorizado y rechaza host, credenciales y HTML", async () => {
+    const resolver = await loadPlugin(pluginPath("resolver"));
+    const resolve = (url) => resolver.call("playback.resolve", { url, allowedHosts: ["media.example"] });
+    assert.equal(resolve("https://media.example/show.m3u8?quality=hd").mimeType, "application/vnd.apple.mpegurl");
+    assert.throws(() => resolve("https://media.example.other.example/show.m3u8"), /Origen/);
+    assert.throws(() => resolve("https://user:password@media.example/show.m3u8"), /Origen/);
+    assert.throws(() => resolve("https://media.example:8443/show.m3u8"), /Origen/);
+    assert.throws(() => resolve("https://media.example/show.html"), /Formato/);
+});
+
+test("la firma autentica el manifiesto y la entrada y detecta una modificación", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "cuytv-sdk-"));
+    const files = ["cuy-plugin.json", "provider.mjs", "signature.b64"];
+    try {
+        const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+        const privatePem = privateKey.export({ type: "pkcs8", format: "pem" });
+        const publicPem = publicKey.export({ type: "spki", format: "pem" });
+        const entry = join(directory, files[1]);
+        const manifest = join(directory, files[0]);
+        await writeFile(manifest, JSON.stringify({ id: "cuytv-demo", apiVersion: 35, entry: "provider.mjs", doors: [] }));
+        await writeFile(entry, "export const doors = {};\n");
+        await signPlugin(directory, privatePem);
+        assert.equal(await verifyPlugin(directory, publicPem), true);
+        await writeFile(entry, "export const doors = {}; // modificado\n");
+        assert.equal(await verifyPlugin(directory, publicPem), false);
+    } finally {
+        await Promise.all(files.map(file => rm(join(directory, file), { force: true })));
+        await rmdir(directory);
+    }
+});

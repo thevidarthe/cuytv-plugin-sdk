@@ -1,0 +1,8 @@
+.env
+.env.*
+*.pem
+*.key
+*.der
+*.jks
+catalog.local.json
+node_modules/
