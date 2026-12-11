@@ -17,6 +17,9 @@ node --test
 node run.mjs ../cuytv-plugin-archive catalog.search '{"query":"musica"}' ./catalog.local.json
 ```
 
+Las pruebas de integración se ejecutan cuando los proveedores están clonados en
+directorios vecinos. La prueba del manifiesto y la firma funciona con el SDK solo.
+
 ## Firma local
 
 El SDK firma el manifiesto y el módulo de entrada con una clave EC y SHA-256.

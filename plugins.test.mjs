@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, writeFile, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,8 @@ import { loadPlugin } from "./run.mjs";
 import { signPlugin, verifyPlugin } from "./signature.mjs";
 
 const pluginPath = (suffix) => fileURLToPath(new URL("../cuytv-plugin-" + suffix + "/", import.meta.url));
+const available = (...plugins) =>
+    plugins.every((suffix) => existsSync(join(pluginPath(suffix), "cuy-plugin.json")));
 const audio = {
     id: "audio-demo", title: "Concierto", genres: ["Música"], kind: "audio",
     videoUrl: "https://archive.org/download/demo/audio.mp3", license: "CC0-1.0", credit: "Autor de prueba"
@@ -18,7 +21,7 @@ const film = {
     videoUrl: "https://archive.org/download/demo/cine.mp4"
 };
 
-test("audio y video filtran formato, licencia y consulta", async () => {
+test("audio y video filtran formato, licencia y consulta", { skip: !available("archive", "archive-audio") }, async () => {
     const catalog = { items: [audio, film, { ...film, title: "Sin derechos", license: "unknown" }] };
     const archive = await loadPlugin(pluginPath("archive"));
     const sounds = await loadPlugin(pluginPath("archive-audio"));
@@ -28,14 +31,14 @@ test("audio y video filtran formato, licencia y consulta", async () => {
     assert.throws(() => archive.call("desconocida"), /Puerta desconocida/);
 });
 
-test("el plugin de servidor propio recibe un catálogo con HTTPS", async () => {
+test("el plugin de servidor propio recibe un catálogo con HTTPS", { skip: !available("own-server") }, async () => {
     const server = await loadPlugin(pluginPath("own-server"));
     const insecure = { ...film, id: "inseguro", videoUrl: "http://media.example/film.mp4" };
     const rows = server.call("home.getRows", {}, { items: [film, insecure] });
     assert.deepEqual(rows[0].items.map(x => x.id), [film.id]);
 });
 
-test("el resolver acepta HLS autorizado y rechaza host, credenciales y HTML", async () => {
+test("el resolver acepta HLS autorizado y rechaza host, credenciales y HTML", { skip: !available("resolver") }, async () => {
     const resolver = await loadPlugin(pluginPath("resolver"));
     const resolve = (url) => resolver.call("playback.resolve", { url, allowedHosts: ["media.example"] });
     assert.equal(resolve("https://media.example/show.m3u8?quality=hd").mimeType, "application/vnd.apple.mpegurl");
@@ -56,6 +59,8 @@ test("la firma autentica el manifiesto y la entrada y detecta una modificación"
         const manifest = join(directory, files[0]);
         await writeFile(manifest, JSON.stringify({ id: "cuytv-demo", apiVersion: 35, entry: "provider.mjs", doors: [] }));
         await writeFile(entry, "export const doors = {};\n");
+        const plugin = await loadPlugin(directory);
+        assert.throws(() => plugin.call("desconocida"), /Puerta desconocida/);
         await signPlugin(directory, privatePem);
         assert.equal(await verifyPlugin(directory, publicPem), true);
         await writeFile(entry, "export const doors = {}; // modificado\n");
