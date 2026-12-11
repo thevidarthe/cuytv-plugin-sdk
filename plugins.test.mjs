@@ -26,7 +26,7 @@ test("audio y video filtran formato, licencia y consulta", { skip: !available("a
     const archive = await loadPlugin(pluginPath("archive"));
     const sounds = await loadPlugin(pluginPath("archive-audio"));
     assert.deepEqual(archive.call("catalog.search", { query: "corto" }, catalog).map(x => x.id), [film.id]);
-    assert.deepEqual(sounds.call("catalog.search", { query: "música" }, catalog).map(x => x.id), [audio.id]);
+    assert.deepEqual(sounds.call("catalog.search", { query: "musica" }, catalog).map(x => x.id), [audio.id]);
     assert.deepEqual(archive.call("catalog.search", { query: "Sin derechos" }, catalog), []);
     assert.throws(() => archive.call("desconocida"), /Puerta desconocida/);
 });
@@ -38,10 +38,39 @@ test("el plugin de servidor propio recibe un catálogo con HTTPS", { skip: !avai
     assert.deepEqual(rows[0].items.map(x => x.id), [film.id]);
 });
 
-test("el resolver acepta HLS autorizado y rechaza host, credenciales y HTML", { skip: !available("resolver") }, async () => {
+test("el proveedor importa TV y radio M3U y resuelve enlaces relativos",
+    { skip: !available("own-server") }, async () => {
+        const plugin = await loadPlugin(pluginPath("own-server"));
+        const source = [
+            '#EXTM3U',
+            '#EXTINF:-1 group-title="TV 🎞️, Noticias",Canal 1',
+            '../canal.m3u8',
+            '#EXTINF:-1 radio="true",Emisora',
+            '#EXTGRP:Local',
+            'https://media.example/audio',
+            '#EXTINF:-1,Repetida',
+            'https://media.example/audio',
+            '#EXTINF:-1,Insegura',
+            'http://media.example/stream'
+        ].join("\n");
+        const catalog = plugin.call("playlist.import", { text: source, origin: "https://media.example/lista/live.m3u8" });
+        assert.deepEqual(catalog.items.map(item => item.kind), ["channel", "radio"]);
+        assert.equal(catalog.items[0].genres[0], "TV 🎞️, Noticias");
+        assert.equal(catalog.items[0].videoUrl, "https://media.example/canal.m3u8");
+        assert.equal(catalog.items[1].genres[0], "Local");
+        assert.equal(plugin.call("catalog.search", { query: "emisora" }, catalog).length, 1);
+        assert.throws(() => plugin.call("playlist.import", {
+            text: "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts",
+            origin: "https://media.example/live.m3u8"
+        }), /lista M3U/);
+    });
+
+test("el resolver acepta HLS y DASH autorizados y rechaza otros orígenes", { skip: !available("resolver") }, async () => {
     const resolver = await loadPlugin(pluginPath("resolver"));
     const resolve = (url) => resolver.call("playback.resolve", { url, allowedHosts: ["media.example"] });
     assert.equal(resolve("https://media.example/show.m3u8?quality=hd").mimeType, "application/vnd.apple.mpegurl");
+    assert.equal(resolve("https://media.example/show.mpd").mimeType, "application/dash+xml");
+    assert.equal(resolve("https://media.example/show.flac").mimeType, "audio/flac");
     assert.throws(() => resolve("https://media.example.other.example/show.m3u8"), /Origen/);
     assert.throws(() => resolve("https://user:password@media.example/show.m3u8"), /Origen/);
     assert.throws(() => resolve("https://media.example:8443/show.m3u8"), /Origen/);
